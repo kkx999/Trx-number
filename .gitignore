@@ -1,0 +1,10 @@
+Results/
+*.trx
+*.txt
+!requirements.txt
+*.zip
+__pycache__/
+wheels/
+Trx-number/
+*.log
+.venv/
