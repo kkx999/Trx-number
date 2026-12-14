@@ -109,11 +109,11 @@ def main():
             for addr, secret in records:
                 if messagebox.askyesno('查看地址',addr+'\n\n是否临时显示私钥？请确保无人旁观、没有录屏。'):
                     dlg=tk.Toplevel(root)
-                    dlg.title('私钥 · 30 秒后关闭')
+                    dlg.title('私钥 · 2 分钟后关闭')
                     ttk.Label(dlg,text=addr,padding=12).pack()
                     ttk.Label(dlg,text=secret.hex(),font=('Consolas',11),padding=12).pack()
                     ttk.Button(dlg,text='隐藏',command=dlg.destroy).pack(pady=8)
-                    dlg.after(30000,dlg.destroy)
+                    dlg.after(120000,dlg.destroy)
                     root.wait_window(dlg)
                 if not messagebox.askyesno('查看结果','继续查看下一条？'): return
             messagebox.showinfo('查看结果','已到文件末尾')
