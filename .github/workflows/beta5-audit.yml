@@ -136,6 +136,8 @@ jobs:
           auditpol /set /subcategory:"Filtering Platform Connection" /success:enable /failure:enable
           auditpol /set /subcategory:"Filtering Platform Packet Drop" /failure:enable
           auditpol /set /subcategory:"Process Creation" /success:enable
+          $null=Register-CimIndicationEvent -ClassName Win32_ProcessStartTrace -SourceIdentifier ProcessTracker
+          $roots=@()
           $begin=Get-Date
           $ports=@()
           function Measure-Control {
@@ -150,23 +152,42 @@ jobs:
           try {
               $ports+=Measure-Control
               $p=Start-Process "$dest\Trx-number.exe" -PassThru -WorkingDirectory $dest
+              $roots+=[long]$p.Id
               Start-Sleep 9
               $kids=Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id)"
               Write-Host "Launch main PID=$($p.Id) child=$($kids.ProcessId)"
               if (!$p.HasExited) {$p.Kill($true)}
               $p=Start-Process "$dest\Trx-classic.exe" -PassThru -WorkingDirectory $dest -RedirectStandardOutput classic.txt -RedirectStandardError classicerr.txt
+              $roots+=[long]$p.Id
               if (!$p.WaitForExit(9000)) {$p.Kill($true)}
               Write-Host "Classic startup PID=$($p.Id) exit=$($p.ExitCode)"
               $p=Start-Process "$dest\Trx-number.exe" -ArgumentList '--test' -WorkingDirectory $dest -PassThru -RedirectStandardOutput testout.txt -RedirectStandardError testerr.txt
+              $roots+=[long]$p.Id
               if (!$p.WaitForExit(60000)) {$p.Kill($true)}
               $tests=$p.ExitCode
               Write-Host "Included tests PID=$($p.Id) exit=$tests"
               $p=Start-Process $py -WorkingDirectory $dest -ArgumentList "-I -B -X utf8 $PWD\exercise.py" -RedirectStandardOutput exercised.txt -RedirectStandardError failures.txt -PassThru
+              $roots+=[long]$p.Id
               if (!$p.WaitForExit(85000)) {$p.Kill($true)}
               $exercise=$p.ExitCode
               Write-Host "GUI exercise PID=$($p.Id) exit=$exercise"
               Get-Content exercised.txt | Where-Object {$_ -match '^TEST_STAGES'}
               if ($exercise -ne 0) {Get-Content failures.txt | Where-Object {$_ -match '^  File .*exercise.py'} }
+              $null=New-NetFirewallRule -DisplayName B5PythonTest -Program $py -Direction Outbound -Action Block
+              try {
+                  $q=Start-Process $py -WorkingDirectory $dest -ArgumentList "-I -B -X utf8 $PWD\exercise.py" -RedirectStandardOutput denied.txt -RedirectStandardError deniederr.txt -PassThru
+                  $roots+=[long]$q.Id
+                  if (!$q.WaitForExit(85000)) {$q.Kill($true)}
+                  $denied=$q.ExitCode
+                  Write-Host "Blocked test PID=$($q.Id) exit=$denied"
+                  Get-Content denied.txt | Where-Object {$_ -match '^TEST_STAGES'}
+              } finally {
+                  Remove-NetFirewallRule -DisplayName B5PythonTest
+              }
+              $q=Start-Process "$dest\Trx-number.exe" -PassThru -WorkingDirectory $dest
+              $roots+=[long]$q.Id
+              Start-Sleep 15
+              if (!$q.HasExited) {$q.Kill($true)}
               Start-Sleep 7
               $ports+=Measure-Control
               Start-Sleep 2
@@ -179,7 +200,20 @@ jobs:
           python count.py packets.pcapng @ports
           $packetcode=$LASTEXITCODE
           $events=Get-WinEvent -FilterHashtable @{LogName='Security';Id=4688,5152,5156,5157,5158,5159;StartTime=$begin} -Oldest
+          $events | Group-Object Id | ForEach-Object { Write-Host "Event ID $($_.Name) count=$($_.Count)" }
           $ids=@{}
+          $tracked=@(Get-Event -SourceIdentifier ProcessTracker | ForEach-Object {$_.SourceEventArgs.NewEvent})
+          Write-Host "Trace count=$($tracked.Count) expected roots=$($roots.Count)"
+          foreach ($item in $tracked) {
+              $num=[long]$item.ProcessID
+              if ($roots -contains $num -or $ids.ContainsKey([long]$item.ParentProcessID)) {
+                  $ids[$num]=$item.ProcessName
+                  Write-Host "Tracked PID=$num parent=$($item.ParentProcessID) name=$($item.ProcessName)"
+              }
+          }
+          $missing=@($roots | Where-Object {!$ids.ContainsKey($_)})
+          Write-Host "Missing launchers=$($missing.Count)"
+          Unregister-Event -SourceIdentifier ProcessTracker
           $flows=@()
           $controls=0
           function AsNumber($value) {if ("$value" -match '^0x'){return [convert]::ToInt64("$value",16)};return [long]$value}
@@ -188,13 +222,13 @@ jobs:
               foreach ($v in ([xml]$e.ToXml()).Event.EventData.Data) {$d[$v.Name]=$v.'#text'}
               $proc=AsNumber $d.ProcessId
               if ($e.Id -eq 4688) {
-                  if ($d.NewProcessName -like "$dest\*" -or $ids.ContainsKey($proc)) {
+                  if ($d.NewProcessName -like "*\Trx-number\runtime\python.exe" -or $roots -contains (AsNumber $d.NewProcessId) -or $ids.ContainsKey($proc)) {
                       $child=AsNumber $d.NewProcessId
                       $ids[$child]=[IO.Path]::GetFileName($d.NewProcessName)
                   }
               } else {
                   if ($proc -eq $PID -and $e.Id -eq 5156 -and $ports -contains [int]$d.SourcePort) {$controls++}
-                  if ($d.Application -like '*\Trx-number\*' -or $ids.ContainsKey($proc)) {
+                  if ($d.Application -like '*\Trx-number\runtime\python.exe' -or $d.Application -like '*\Trx-*.exe' -or $ids.ContainsKey($proc)) {
                       $flows+=$e.Id
                       Write-Host "Application WFP event=$($e.Id) PID=$proc protocol=$($d.Protocol) destPort=$($d.DestPort)"
                   }
@@ -205,5 +239,5 @@ jobs:
           $hits=@($dns|Where-Object {$ids.ContainsKey([long]$_.ProcessId)})
           $controlDns=@($dns|Where-Object {$_.ProcessId -eq $PID})
           Write-Host "DNS events total=$($dns.Count) application=$($hits.Count) control=$($controlDns.Count)"
-          if ($packetcode -or $tests -or $exercise -or $controls -lt 2 -or !$controlDns.Count -or $ids.Count -lt 6 -or $flows.Count -or $hits.Count) {throw 'Review coverage and events above'}
+          if ($packetcode -or $denied -or $missing.Count -or $tests -or $exercise -or $controls -lt 2 -or !$controlDns.Count -or $ids.Count -lt 12 -or $flows.Count -or $hits.Count) {throw 'Review coverage and events above'}
           
