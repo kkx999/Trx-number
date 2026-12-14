@@ -38,9 +38,10 @@ try:
     warnings.filterwarnings("ignore", message=".*CUDA path could not be detected.*")
     import numpy as np
     import cupy as cp
-    import numpy as np
-except ImportError:
+    cuda_error = ""
+except Exception as exc:
     cp = None
+    cuda_error = f"{type(exc).__name__}: {exc}"
 try:
     import coincurve
     from Crypto.Hash import keccak as keccak_lib
@@ -91,9 +92,9 @@ def cpu_priv_to_address(priv_int: int) -> str:
     payload = b"\x41" + k.digest()[-20:]
     checksum = hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4]
     return base58.b58encode(payload + checksum).decode()
-def validate_pattern(prefix: str, suffix: str):
+def validate_pattern(prefix: str, suffix: str, cpu_only=False):
     errs = []
-    min_effective_chars = 4
+    min_effective_chars = 2 if cpu_only else 4
     if prefix:
         if prefix[0] != "T":
             errs.append("前缀必须以 'T' 开头 (所有 TRON 地址都以 T 开头)")
@@ -118,8 +119,8 @@ def validate_pattern(prefix: str, suffix: str):
     effective_chars = max(0, len(prefix) - 1) + len(suffix)
     if effective_chars < min_effective_chars:
         errs.append(
-            "条件太宽泛, 至少需要 4 个有效 Base58 字符 "
-            "(前缀开头的 T 不计入; 例如 TX888 或后缀 8888)"
+            "条件太宽泛, 至少需要 %d 个有效 Base58 字符 "
+            "(前缀开头的 T 不计入; 例如 TX888 或后缀 8888)" % min_effective_chars
         )
     return errs
 def estimate_probability(prefix: str, suffix: str, repeat_tail: int) -> float:
@@ -219,8 +220,7 @@ def load_kernel(arch=None, points_per_thread=8):
         src = f.read()
     options = ["-std=c++14", "--use_fast_math",
                "-DPOINTS_PER_THREAD={}".format(points_per_thread)]
-    if arch:
-        options.append("-arch=" + arch)
+    # CuPy sets the NVRTC architecture from the active device.
     module = cp.RawModule(
         code=src,
         options=tuple(options),
@@ -239,7 +239,7 @@ def run_search(prefix: str, suffix: str, repeat_tail: int, vault, threshold=50, 
             "✗ CUDA 初始化失败: {}\n"
             "  请检查:\n"
             "    1) NVIDIA 显卡驱动是否已安装 (终端跑 nvidia-smi 应能看到设备)\n"
-            "    2) 显卡是否支持 CUDA (compute capability ≥ 7.0, 即 RTX 20 系及以上)\n"
+            "    2) 显卡是否支持 CUDA (compute capability ≥ 7.0, 以计算能力为准)\n"
             "    3) Python 是否能找到 CUDA 库 (重启电脑或重装 cupy-cuda12x)\n".format(e))
         sys.exit(1)
     if n_dev == 0:

@@ -15,6 +15,10 @@ class Checks(unittest.TestCase):
         self.assertEqual(engine.MATCH_DTYPE.itemsize,56)
         self.assertEqual(engine.PATTERN_DTYPE.itemsize,92)
         self.assertFalse(engine.validate_pattern('TX','888'))
+        self.assertFalse(engine.validate_pattern('','88',cpu_only=True))
+        self.assertTrue(engine.validate_pattern('','8',cpu_only=True))
+        self.assertTrue(engine.validate_pattern('','88'))
+        self.assertAlmostEqual(1/engine.estimate_probability('', '88',0),3364)
         for p,s in [('T1abc',''),('','88I8'),('','888')]:
             self.assertTrue(engine.validate_pattern(p,s))
         self.assertTrue(_matches('TX88888','TX','888',5))
@@ -43,7 +47,9 @@ class Checks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, patch('multiprocessing.cpu_count',return_value=2):
             v=Vault(d,'test only 123456')
             with patch('builtins.print'):
-                app.cpu_search('T','',0,v,1)
+                app.cpu_search('','88',0,v,1)
+            addr, _ = next(read_records(v.path,'test only 123456'))
+            self.assertTrue(addr.endswith('88'))
             self.assertEqual(v.count,1)
 
     @unittest.skipUnless(sys.platform=='win32','Windows package')
