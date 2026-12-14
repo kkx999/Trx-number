@@ -1,3 +1,4 @@
+from pathlib import Path
 import offline
 import sys
 import socket
@@ -39,6 +40,25 @@ class Checks(unittest.TestCase):
             with self.assertRaises(ValueError): list(read_records(v.path,'wrong'))
             v.path.write_bytes(data[:-1]+bytes([data[-1]^1]))
             with self.assertRaises(ValueError): list(read_records(v.path,password))
+
+    def test_classic(self):
+        import classic
+        from unittest.mock import MagicMock
+        with tempfile.TemporaryDirectory() as directory, patch.object(offline,'ROOT',Path(directory)), patch.object(engine,'cp',MagicMock()), patch('sys.stdin.isatty',return_value=True), patch('builtins.input',side_effect=['2','5']), patch('getpass.getpass',return_value='test only 123456'), patch.object(engine,'run_search') as search:
+            classic.main()
+            self.assertEqual(search.call_args.args[:3], ('','',5))
+            self.assertEqual(search.call_args.kwargs, {'threshold':50,'limit':0})
+
+    def test_prebuilt(self):
+        from unittest.mock import MagicMock
+        with patch.object(engine, 'cp', MagicMock()) as cp:
+            for m in (8,16):
+                path = offline.ROOT / f'sm_75_m{m}.cubin'
+                if sys.platform != 'win32' and not path.exists():
+                    self.skipTest('compile_cuda.py required')
+                self.assertIn(b'vanity_kernel',path.read_bytes())
+                engine.load_kernel('sm_75',m)
+                self.assertIn('path',cp.RawModule.call_args.kwargs)
 
     def test_guard(self):
         with self.assertRaises(PermissionError): socket.getaddrinfo('localhost',80)

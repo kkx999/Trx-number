@@ -12,6 +12,9 @@ Get-ChildItem "$src/Lib" -Exclude site-packages,test,idlelib,ensurepip,__pycache
 python -m pip install --target "$root/packages" --no-compile --only-binary=:all: --require-hashes -r windows.lock
 Copy-Item *.py,kernels.cu,LICENSE,README.md,VERSION,windows.lock -Destination $root
 & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /platform:x64 /target:exe "/out:$root/Trx-number.exe" launcher.cs
+Copy-Item "$root/Trx-number.exe" "$root/Trx-classic.exe"
+& "$py/python.exe" -I -B -X utf8 "$root/compile_cuda.py"
+if ($LASTEXITCODE -ne 0) { throw 'CUDA build failed' }
 & "$root/Trx-number.exe" --test
 if ($LASTEXITCODE -ne 0) { throw 'Portable runtime tests failed' }
 $zip = "Trx-number-$tag-win64.zip"

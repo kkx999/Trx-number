@@ -216,6 +216,16 @@ MATCH_DTYPE = np.dtype([
     ("_pad2",     np.uint8, 6),
 ], align=True)
 def load_kernel(arch=None, points_per_thread=8):
+    if arch == "sm_75" and points_per_thread in (8, 16):
+        binary = offline.ROOT / f"sm_75_m{points_per_thread}.cubin"
+        if binary.is_file():
+            try:
+                path = binary.name if offline.ROOT == offline.Path.cwd() else str(binary)
+                kernel = cp.RawModule(path=path).get_function("vanity_kernel")
+                print("已加载预编译内核", binary.name)
+                return kernel
+            except Exception as exc:
+                print("预编译内核加载失败，尝试本地编译", str(exc)[:300])
     with open(KERNEL_PATH, "r", encoding="utf-8") as f:
         src = f.read()
     options = ["-std=c++14", "--use_fast_math",
@@ -270,7 +280,7 @@ def run_search(prefix: str, suffix: str, repeat_tail: int, vault, threshold=50, 
     MATCH_QUEUE_SIZE = 8192
     HIT_PAUSE_THRESHOLD = threshold
     N_STREAMS = 2
-    cpu_count = min(32, mp.cpu_count())
+    cpu_count = min(60, mp.cpu_count())
     cpu_reserved = max(1, (cpu_count + 9) // 10)
     n_cpu_workers = max(1, cpu_count - cpu_reserved)
     parts = []
@@ -351,12 +361,7 @@ def run_search(prefix: str, suffix: str, repeat_tail: int, vault, threshold=50, 
         if rate > best_rate:
             best_rate, best_M, best_kernel = rate, M_try, k_obj
     if best_kernel is None:
-        sys.stderr.write(
-            "\n✗ CUDA 内核所有 M 值都编译失败, GPU 不兼容.\n"
-            "  可能原因:\n"
-            "    1) NVRTC 找不到 CUDA 头文件 (重装 nvidia-cuda-nvrtc-cu12 和 nvidia-cuda-runtime-cu12)\n"
-            "    2) GPU 驱动版本太老, 升级 NVIDIA 驱动到 535+\n"
-            "    3) GPU 计算能力 < 7.0 (RTX 20 系以下不支持)\n")
+        sys.stderr.write("CUDA 自检未通过，请查看上方 M=8 和 M=16 的错误。\n")
         sys.exit(1)
     POINTS_PER_THREAD = best_M
     kernel = best_kernel
@@ -512,7 +517,7 @@ def run_search(prefix: str, suffix: str, repeat_tail: int, vault, threshold=50, 
     elapsed_warm = time.time() - t_warm
     warmup_state["step_offset"] += WARMUP_STEPS
     warmup_hits = int(c_warmup.get()[0])
-    target_sec = 0.5
+    target_sec = 1.5
     per_step = elapsed_warm / WARMUP_STEPS
     STEPS_PER_LAUNCH = max(16, int(target_sec / max(per_step, 1e-6)))
     STEPS_PER_LAUNCH = max(16, min(STEPS_PER_LAUNCH, 4096))

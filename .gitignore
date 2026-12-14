@@ -8,3 +8,4 @@ wheels/
 Trx-number/
 *.log
 .venv/
+*.cubin

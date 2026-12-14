@@ -6,8 +6,9 @@ class Launcher {
     static int Main(string[] args) {
         string root = AppDomain.CurrentDomain.BaseDirectory;
         bool test = args.Length == 1 && args[0] == "--test";
+        bool classic = Path.GetFileName(Environment.GetCommandLineArgs()[0]).Equals("Trx-classic.exe", StringComparison.OrdinalIgnoreCase);
         var info = new ProcessStartInfo(Path.Combine(root, @"runtime\python.exe"),
-            "-I -B -X utf8 " + (test ? "tests.py" : "app.py"));
+            "-I -B -X utf8 " + (test ? "tests.py" : classic ? "classic.py" : "app.py"));
         info.WorkingDirectory = root;
         info.UseShellExecute = false;
         info.EnvironmentVariables["TCL_LIBRARY"] = Path.Combine(root, @"runtime\tcl\tcl8.6");

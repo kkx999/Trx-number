@@ -2,6 +2,12 @@
 
 基于 [Daniel-Wu-1/tron_vanity_address_generation](https://github.com/Daniel-Wu-1/tron_vanity_address_generation) 的 MIT 许可衍生版本。保留原 CUDA 内核、CPU 多进程、双流、自动调参、概率和速度统计、硬件监控、命中暂停和切换条件。新增中文窗口、纯 CPU 模式、目标数量、加密保存与查看。当前 GPU 模式使用第一块可见 NVIDIA GPU。
 
+## 原版控制台操作
+
+双击 Trx-classic.exe 使用原项目的双模式菜单。选择 2，再输入 5，即搜索任意字符五连。GPU 与 CPU 同时工作，按原版 1.5 秒目标批次调参，双流执行。每轮 50 个暂停，30 秒自动继续，按 Ctrl+C 退出。Windows 进程池限制为至多 60 个进程。对 sm_75 在构建时预编译两种内核，其余架构使用本地编译。实际速度取决于硬件、驱动和负载，未在实体 GPU 上测速。
+
+保留密码加密、同一起点只输出一次和 Python 联网拦截。用 Trx-number.exe 打开 Results 加密文件。没有使用上游 RAR 或 EXE。请勿混用其他软件包或将旧程序的文件复制到本目录。
+
 ## 使用
 
 1. 从 Releases 下载 win64.zip 和 SHA256SUMS.txt，在 PowerShell 用 Get-FileHash 文件名 核对 SHA256。完整解压到有写权限、无云同步的本地目录。建议断网，双击 Trx-number.exe。正式使用前请独立审计，本版仅供测试，请勿转入资产。
