@@ -60,6 +60,53 @@ class Checks(unittest.TestCase):
                 engine.load_kernel('sm_75',m)
                 self.assertIn('path',cp.RawModule.call_args.kwargs)
 
+    def test_selection(self):
+        from vault import VaultReader
+        with tempfile.TemporaryDirectory() as d:
+            v = Vault(d, 'test only 123456')
+            keys = [n.to_bytes(32, 'big') for n in (1, 2, 3)]
+            addresses = [_priv_to_address(k) for k in keys]
+            for k, a in zip(keys, addresses):
+                v.save(k, a)
+            reader = VaultReader(v.path, 'test only 123456')
+            self.assertEqual(reader.addresses, addresses)
+            for i in (2, 0, 1):
+                self.assertEqual(reader.reveal(i), keys[i])
+            with self.assertRaises(ValueError):
+                reader.reveal(-1)
+            v.path.write_bytes(v.path.read_bytes()[:-1])
+            with self.assertRaises(ValueError):
+                reader.reveal(2)
+            reader.close()
+            with self.assertRaises(ValueError):
+                reader.reveal(0)
+
+    @unittest.skipUnless(sys.platform=='win32','Windows GUI')
+    def test_filter_selection(self):
+        import tkinter
+        import results_ui
+        from unittest.mock import MagicMock
+        root = tkinter.Tk()
+        root.withdraw()
+        try:
+            reader = MagicMock()
+            reader.addresses = [_priv_to_address(i.to_bytes(32,'big')) for i in (1,2,3)]
+            reader.reveal.return_value = (3).to_bytes(32,'big')
+            dialog = results_ui.AddressList(root,reader)
+            dialog.query.set(reader.addresses[2][-8:])
+            self.assertEqual(dialog.rows.get_children(), ('2',))
+            dialog.rows.selection_set('2')
+            dialog.select()
+            with patch('results_ui.messagebox.askyesno',return_value=True), patch('results_ui.show_key') as show:
+                dialog.button.invoke()
+                reader.reveal.assert_called_once_with(2)
+                show.assert_called_once_with(dialog,reader.addresses[2],reader.reveal.return_value)
+            dialog.query.set('')
+            self.assertFalse(dialog.rows.selection())
+            dialog.destroy()
+        finally:
+            root.destroy()
+
     def test_guard(self):
         with self.assertRaises(PermissionError): socket.getaddrinfo('localhost',80)
 

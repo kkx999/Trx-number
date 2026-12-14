@@ -60,7 +60,8 @@ def cpu_search(prefix, suffix, repeat, vault, limit):
 def main():
     import tkinter as tk
     from tkinter import ttk, messagebox, filedialog, simpledialog
-    from vault import Vault, read_records
+    from vault import Vault, VaultReader
+    from results_ui import AddressList
     import tron_vanity_gpu as engine
     root = tk.Tk()
     root.title('Trx-number  /  离线靓号')
@@ -104,23 +105,20 @@ def main():
         if not path: return
         password=simpledialog.askstring('打开结果','请输入该文件的密码',show='*')
         if not password: return
-        records=read_records(path,password)
         try:
-            for addr, secret in records:
-                if messagebox.askyesno('查看地址',addr+'\n\n是否临时显示私钥？请确保无人旁观、没有录屏。'):
-                    dlg=tk.Toplevel(root)
-                    dlg.title('私钥 · 2 分钟后关闭')
-                    ttk.Label(dlg,text=addr,padding=12).pack()
-                    ttk.Label(dlg,text=secret.hex(),font=('Consolas',11),padding=12).pack()
-                    ttk.Button(dlg,text='隐藏',command=dlg.destroy).pack(pady=8)
-                    dlg.after(120000,dlg.destroy)
-                    root.wait_window(dlg)
-                if not messagebox.askyesno('查看结果','继续查看下一条？'): return
-            messagebox.showinfo('查看结果','已到文件末尾')
+            reader=VaultReader(path,password)
         except (ValueError,OSError):
             messagebox.showerror('打开失败','密码错误、文件损坏或无法读取。')
+            return
         finally:
-            records.close()
+            del password
+        try:
+            if reader.addresses:
+                root.wait_window(AddressList(root,reader))
+            else:
+                messagebox.showinfo('查看结果','这个文件还没有命中地址。')
+        finally:
+            reader.close()
     def probe():
         if engine.cp is None:
             raise RuntimeError('CUDA 组件加载失败：'+engine.cuda_error)
