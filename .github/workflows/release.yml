@@ -1,0 +1,42 @@
+name: Windows portable
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['VERSION']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: ./build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            Trx-number-*.zip
+            SHA256SUMS.txt
+          if-no-files-found: error
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum -c SHA256SUMS.txt
+          tag=$(basename Trx-number-*.zip | sed 's/^Trx-number-//;s/-win64.zip$//')
+          gh release create "$tag" --target "$GITHUB_SHA" --prerelease --title "Trx-number $tag" --notes "Windows x64 便携测试版。请完整解压到非云同步目录，断网运行。GPU 须在本机自检。未经独立安全审计，请勿存入真实资产。" Trx-number-*.zip SHA256SUMS.txt
