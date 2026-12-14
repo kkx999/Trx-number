@@ -1,0 +1,209 @@
+name: Beta 5 network audit
+on:
+  push:
+    branches: [audit/beta5-network]
+permissions: {}
+jobs:
+  capture:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - name: Capture and correlate synthetic test traffic locally
+        shell: pwsh
+        run: |
+          @'
+          import sys, os, time
+          
+          def main():
+              import tkinter as tk
+              from tkinter import ttk, messagebox, filedialog, simpledialog
+              import app, vault, secrets, results_ui
+              # Only dialog inputs and clicks are automated. No replacement crypto or networking.
+              password = secrets.token_hex(18)
+              flags = set()
+              errors = []
+              original = tk.Tk.mainloop
+              def drive(root):
+                  def failed(*_):
+                      errors.append('callback')
+                      root.destroy()
+                  root.report_callback_exception = failed
+                  def run():
+                      panel = next(w for w in root.winfo_children() if isinstance(w,ttk.Frame))
+                      controls = {(w.grid_info()['row'],w.grid_info()['column']):w for w in panel.winfo_children()}
+                      def fill(row,value):
+                          e=controls[row,1]
+                          e.delete(0,'end')
+                          e.insert(0,value)
+                      fill(4,'3')
+                      fill(6,password)
+                      fill(7,password)
+                      controls[9,1].invoke()
+                      path=max(app.RESULTS.glob('*.trx'), key=lambda x:x.stat().st_mtime_ns)
+                      check=vault.VaultReader(path,password)
+                      assert len(check.addresses)==3
+                      assert all(a.endswith('88') for a in check.addresses)
+                      check.close()
+                      flags.add('generated')
+                      filedialog.askopenfilename=lambda **kw:str(path)
+                      simpledialog.askstring=lambda *args,**kw:password+'bad'
+                      controls[9,0].invoke()
+                      assert len(errors)==1
+                      errors.clear()
+                      flags.add('wrong_password')
+                      simpledialog.askstring=lambda *args,**kw:password
+                      def choose():
+                          dlg=next(w for w in root.winfo_children() if isinstance(w,results_ui.AddressList))
+                          dlg.query.set(dlg.reader.addresses[1])
+                          assert dlg.rows.get_children()==('1',)
+                          dlg.rows.selection_set('1')
+                          dlg.select()
+                          def hide():
+                              keywin=next(w for w in dlg.winfo_children() if isinstance(w,tk.Toplevel))
+                              labels=[w for w in keywin.winfo_children() if isinstance(w,ttk.Label)]
+                              assert labels[1].cget('text')==dlg.reader.reveal(1).hex()
+                              flags.add('revealed')
+                              next(w for w in keywin.winfo_children() if isinstance(w,ttk.Button)).invoke()
+                          root.after(2500,hide)
+                          dlg.button.invoke()
+                          dlg.destroy()
+                      root.after(600, choose)
+                      controls[9,0].invoke()
+                      flags.add('locked')
+                      assert not errors
+                      controls[10,0].invoke()
+                      flags.add('gpu_probe')
+                      root.after(10000,root.destroy)
+                  root.after(700,run)
+                  root.after(60000,root.destroy)
+                  original(root)
+              tk.Tk.mainloop=drive
+              messagebox.askyesno=lambda *args,**kw:True
+              messagebox.showerror=lambda *args,**kw:errors.append('dialog')
+              messagebox.showinfo=lambda *args,**kw:None
+              app.main()
+              print('TEST_STAGES',sorted(flags),flush=True)
+              assert len(flags)==5 and 'callback' not in errors
+          
+          if __name__=='__main__':
+              main()
+          '@ | Set-Content exercise.py -Encoding utf8
+          @'
+          from collections import Counter
+          import struct,sys,socket
+          counts=Counter()
+          ports=set(map(int,sys.argv[2:]))
+          with open(sys.argv[1],'rb') as f:
+              while h:=f.read(8):
+                  kind,length=struct.unpack('<II',h)
+                  assert 12<=length<=10000000
+                  b=f.read(length-8)
+                  if kind!=6:continue
+                  counts['frames']+=1
+                  p=b[20:]
+                  if len(p)<34: continue
+                  off=14
+                  if p[12:14]==b'\x81\x00':off+=4
+                  ver=p[off]>>4
+                  if ver==4:
+                      proto=p[off+9]
+                      pos=off+(p[off]&15)*4
+                  elif ver==6 and len(p)>=off+40:
+                      proto=p[off+6]
+                      pos=off+40
+                  else:continue
+                  if proto in (6,17) and len(p)>=pos+4:
+                      src,dst=struct.unpack_from('!HH',p,pos)
+                      counts['TCP' if proto==6 else 'UDP']+=1
+                      if dst==53:counts['dns_tx']+=1
+                      if src in ports and dst==443:counts['control_tx']+=1
+                      if dst in ports and src==443:counts['control_rx']+=1
+          print('PCAPNG',dict(counts))
+          assert counts['control_tx'] and counts['control_rx']
+          '@ | Set-Content count.py -Encoding utf8
+          $ErrorActionPreference='Stop'
+          $ProgressPreference='SilentlyContinue'
+          $dest="$PWD\Trx-number"
+          $url='https://github.com/kkx999/Trx-number/releases/download/v0.1.0-beta.5/Trx-number-v0.1.0-beta.5-win64.zip'
+          curl.exe -fsSL --retry 2 $url -o package.zip
+          $hash=(Get-FileHash package.zip).Hash
+          Write-Host "ZIP $hash"
+          if ($hash -ne 'cf340fa04d50fcc47b91f6c89c62878828bd073b1937ab01b03502abbb6ea409'){throw 'hash mismatch'}
+          Expand-Archive package.zip .
+          $py="$dest\runtime\python.exe"
+          $env:TCL_LIBRARY="$dest\runtime\tcl\tcl8.6"
+          $env:TK_LIBRARY="$dest\runtime\tcl\tk8.6"
+          auditpol /set /subcategory:"Filtering Platform Connection" /success:enable /failure:enable
+          auditpol /set /subcategory:"Filtering Platform Packet Drop" /failure:enable
+          auditpol /set /subcategory:"Process Creation" /success:enable
+          $begin=Get-Date
+          $ports=@()
+          function Measure-Control {
+              $null=[Net.Dns]::GetHostAddresses('github.com')
+              $conn=[Net.Sockets.TcpClient]::new('github.com',443)
+              $conn.Client.LocalEndPoint.Port
+              $conn.Dispose()
+          }
+          logman start BetaDns -p Microsoft-Windows-DNS-Client 0xffffffffffffffff 5 -o "$PWD\dns.etl" -ets
+          pktmon start --capture --comp nics --pkt-size 0 --file-name "$PWD\traffic.etl"
+          if ($LASTEXITCODE) {throw 'pktmon start failed'}
+          try {
+              $ports+=Measure-Control
+              $p=Start-Process "$dest\Trx-number.exe" -PassThru -WorkingDirectory $dest
+              Start-Sleep 9
+              $kids=Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id)"
+              Write-Host "Launch main PID=$($p.Id) child=$($kids.ProcessId)"
+              if (!$p.HasExited) {$p.Kill($true)}
+              $p=Start-Process "$dest\Trx-classic.exe" -PassThru -WorkingDirectory $dest -RedirectStandardOutput classic.txt -RedirectStandardError classicerr.txt
+              if (!$p.WaitForExit(9000)) {$p.Kill($true)}
+              Write-Host "Classic startup PID=$($p.Id) exit=$($p.ExitCode)"
+              $p=Start-Process "$dest\Trx-number.exe" -ArgumentList '--test' -WorkingDirectory $dest -PassThru -RedirectStandardOutput testout.txt -RedirectStandardError testerr.txt
+              if (!$p.WaitForExit(60000)) {$p.Kill($true)}
+              $tests=$p.ExitCode
+              Write-Host "Included tests PID=$($p.Id) exit=$tests"
+              $p=Start-Process $py -WorkingDirectory $dest -ArgumentList "-I -B -X utf8 $PWD\exercise.py" -RedirectStandardOutput exercised.txt -RedirectStandardError failures.txt -PassThru
+              if (!$p.WaitForExit(85000)) {$p.Kill($true)}
+              $exercise=$p.ExitCode
+              Write-Host "GUI exercise PID=$($p.Id) exit=$exercise"
+              Get-Content exercised.txt | Where-Object {$_ -match '^TEST_STAGES'}
+              if ($exercise -ne 0) {Get-Content failures.txt | Where-Object {$_ -match '^  File .*exercise.py'} }
+              Start-Sleep 7
+              $ports+=Measure-Control
+              Start-Sleep 2
+          } finally {
+              pktmon stop | Out-Null
+              logman stop BetaDns -ets
+          }
+          Write-Host "Window seconds=$([int]((Get-Date)-$begin).TotalSeconds)"
+          pktmon etl2pcap traffic.etl --out packets.pcapng
+          python count.py packets.pcapng @ports
+          $packetcode=$LASTEXITCODE
+          $events=Get-WinEvent -FilterHashtable @{LogName='Security';Id=4688,5152,5156,5157,5158,5159;StartTime=$begin} -Oldest
+          $ids=@{}
+          $flows=@()
+          $controls=0
+          function AsNumber($value) {if ("$value" -match '^0x'){return [convert]::ToInt64("$value",16)};return [long]$value}
+          foreach ($e in $events) {
+              $d=@{}
+              foreach ($v in ([xml]$e.ToXml()).Event.EventData.Data) {$d[$v.Name]=$v.'#text'}
+              $proc=AsNumber $d.ProcessId
+              if ($e.Id -eq 4688) {
+                  if ($d.NewProcessName -like "$dest\*" -or $ids.ContainsKey($proc)) {
+                      $child=AsNumber $d.NewProcessId
+                      $ids[$child]=[IO.Path]::GetFileName($d.NewProcessName)
+                  }
+              } else {
+                  if ($proc -eq $PID -and $e.Id -eq 5156 -and $ports -contains [int]$d.SourcePort) {$controls++}
+                  if ($d.Application -like '*\Trx-number\*' -or $ids.ContainsKey($proc)) {
+                      $flows+=$e.Id
+                      Write-Host "Application WFP event=$($e.Id) PID=$proc protocol=$($d.Protocol) destPort=$($d.DestPort)"
+                  }
+              }
+          }
+          Write-Host "Application PIDs=$($ids.Count) names=$($ids.Values -join ',') WFP_events=$($flows.Count) positive_controls=$controls"
+          $dns=@(Get-WinEvent -Path "$PWD\dns.etl" -Oldest -ErrorAction SilentlyContinue | Where-Object ProviderName -eq 'Microsoft-Windows-DNS-Client')
+          $hits=@($dns|Where-Object {$ids.ContainsKey([long]$_.ProcessId)})
+          $controlDns=@($dns|Where-Object {$_.ProcessId -eq $PID})
+          Write-Host "DNS events total=$($dns.Count) application=$($hits.Count) control=$($controlDns.Count)"
+          if ($packetcode -or $tests -or $exercise -or $controls -lt 2 -or !$controlDns.Count -or $ids.Count -lt 6 -or $flows.Count -or $hits.Count) {throw 'Review coverage and events above'}
+          
